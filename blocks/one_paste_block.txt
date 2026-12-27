@@ -1,0 +1,229 @@
+( mkdir -p ~/q_new && cd ~/q_new || exit
+cat > sieve_new_cover.sh <<'EOS'
+( cd ~/giant_v06 || exit; T=${T:-16045850}; K=n$((T / 1000000)); C=cover_w_$T.txt; G=cover_w_$T.log; TH=${TH:-96}
+S="./sieve_giant --P ${P:-1450000} --nd ${ND:-8} --classes $C"
+[ -s $C ] && grep -q "primes off the zero class at the end" $G || { echo "the cover search for the target $T has not ended, or its cover is not here: nothing started"; exit; }
+if pgrep -f "sieve_giant .*--classes $C " > /dev/null; then echo "the sieves of this cover run already:"; pgrep -af "^\./sieve_giant .*--classes $C " | sed 's/.*--t \([0-9]*\) --B \([^ ]*\) --out \(.*\)/  \3 (window t = \1, to \2)/'; exit; fi
+[ -s ${K}_t0.surv ] && [ -s ${K}_t1.surv ] && { echo "both lists of this cover are here already: ${K}_t0 and ${K}_t1"; exit; }
+# the second sieve still works on the 1e13 list of window 2, which nothing needs any more: stop it (48 cores back)
+pkill -f "resieve_w2.sh"; pkill -f "resieve.py run" && echo "the second sieve on window 2's list to 1e13 is stopped (window 2 is over; its list in use was checked to 1e12)"
+# recount: the sieve reads the cover file and must find the number of survivors that the cover search printed
+WANT=$(grep "^sweep\|^start" $G | tail -n 1 | sed 's/.*live in +-T: *\([0-9]*\).*/\1/')
+nice -n 19 $S --X $T --threads ${TC:-32} --B ${BC:-1e7} --out ${K}_chk > ${K}_chk_sieve.txt 2>&1
+GOT=$(grep -o "survivors after P: [0-9]*" ${K}_chk_sieve.txt | grep -o "[0-9]*$")
+echo "recount of $C: the sieve finds $GOT numbers without a factor up to P within +-$T, the cover search printed $WANT"
+[ -n "$GOT" ] && [ "$GOT" = "$WANT" ] || { echo "RECOUNT DIFFERENT: nothing started. Paste this output."; tail -n 3 ${K}_chk_sieve.txt | cut -c1-200; exit; }
+setsid nohup nice -n 19 bash -c "for t in 0 1; do [ -s ${K}_t\$t.surv ] || $S --X ${X:-32000000} --threads $TH --t \$t --B ${B:-1e12} --out ${K}_t\$t > ${K}_t\${t}_sieve.txt 2>&1; done" > /dev/null 2>&1 < /dev/null &
+sleep 5; echo "RECOUNT EQUAL. Started: two windows of the new cover, one after the other, to ${B:-1e12} on $TH threads: ${K}_t0, then ${K}_t1"
+pgrep -af "^\./sieve_giant .*--classes $C " | cut -c1-150; echo "a list is finished when this prints two lines: cat ~/giant_v06/${K}_t0_sieve.txt" )
+EOS
+cat > chance_now.py <<'EOS'
+#!/usr/bin/env python3
+# chance_now.py - one line on a running window: are its ends known, and the chance that its gap still passes the target.
+#  usage: chance_now.py WINDOW_DIR [B = depth of the sieve of its list, default 1e12]
+#  Reads surv.txt, ledger.csv, target.txt and M.hex of the window. Changes nothing, takes no lock.
+#  An end = the first probable prime of a side with every nearer survivor tested (as window.py has it).
+#  With ONE end known at distance a, the gap passes the target T only if the other side has no prime up to T - a.
+#  The chance of that is (1 - q)^n: n = the survivors of that side up to T - a that are not tested yet, q = the share of
+#  primes among the survivors of a sieve to B, e^gamma ln B / ln N (one in 29,438 at 629,168 digits and B = 1e12).
+#  Prints one of:
+#  none: no end is known yet
+#  both: both ends are known, or a probable prime sits on each side (the window ends by itself)
+#  one SIDE END NEED CHANCE: SIDE = left or right (the side of the known end), END = its offset, NEED = n as above,
+#  CHANCE = a number from 0 to 1
+import sys, os, math
+d = sys.argv[1]; B = float(sys.argv[2]) if len(sys.argv) > 2 else 1e12
+surv = [int(x) for x in open(os.path.join(d, "surv.txt")).read().split()]
+T = int(open(os.path.join(d, "target.txt")).read())
+lnN = len(open(os.path.join(d, "M.hex")).read().strip()) * 4 * math.log(2); q = 1.7810724179901979 * math.log(B) / lnN
+led = {}
+for line in open(os.path.join(d, "ledger.csv")):
+    a = line.rstrip("\n").split(",")
+    if len(a) >= 8 and a[0].lstrip("-").isdigit() and line.endswith("\n"): led[int(a[0])] = a[1]  # whole lines only
+right = sorted(j for j in surv if j > 0); left = sorted((j for j in surv if j < 0), key=lambda j: -j)
+def state(offs):  # (the end or None, is there a probable prime anywhere on this side)
+    for i, j in enumerate(offs):
+        if led.get(j) == "PRP": return (j if all(k in led for k in offs[:i]) else None), True
+    return None, False
+er, pr = state(right); el, pl = state(left)
+if (er is not None and el is not None) or (pr and pl): print("both"); sys.exit()
+if er is None and el is None: print("none"); sys.exit()
+if er is not None: side, end, other, bar = "right", er, left, T - er  # the left side must hold no prime down to -(T - er)
+else: side, end, other, bar = "left", el, right, T + el  # el < 0: the right side must hold no prime up to T + el
+n = sum(1 for j in other if abs(j) <= bar and j not in led)
+print(f"one {side} {end} {n} {(1 - q) ** n:.6f}")
+EOS
+cat > take_over.py <<'EOS'
+#!/usr/bin/env python3
+# take_over.py - put a deeper survivor list of the SAME window into a running window (the workers read surv.txt anew at
+# every batch). usage: take_over.py WINDOW_DIR LIST (for example ~/giant_w3 ~/giant_v06/w3_e13)
+#  Nothing is changed unless every check holds: the list's centre is the window's centre, character for character; its
+#  depth B is above the window's present depth; it is sorted, holds no 0 and as many offsets as the sieve's own notes
+#  say ("after B: n"); it is a part of the window's present list, smaller than it, at least half of it and as wide; and
+#  every offset that tested PRP in this window is still in it (a sieve never removes a prime).
+#  Then the present list is kept as surv_before_<B>.txt, surv.txt is replaced in one step and FROM.txt gets the depth.
+#  Prints one line, "taken: ..." or "refused: ...". Exit code 0 only when the list was taken.
+import sys, os, re, time
+W, L = sys.argv[1], sys.argv[2]
+def refuse(why): print("refused: " + why); sys.exit(1)
+try:
+    info = open(L + ".info").read(); note = open(L + "_sieve.txt").read()
+    mB = re.search(r" B=(\d+)", info); mN = re.search(r"after B: (\d+)", note)
+    if not mB or not mN: refuse("the sieve's notes are not complete")
+    B = int(mB.group(1)); want = int(mN.group(1))
+    if open(L + ".M.hex").read().strip() != open(os.path.join(W, "M.hex")).read().strip(): refuse("another centre")
+    fr = os.path.join(W, "FROM.txt"); lines = open(fr).read().split("\n") if os.path.exists(fr) else []
+    depth = next((int(float(l.split()[1])) for l in lines if l.startswith("depth ")), 10 ** 12)
+    if B <= depth: refuse(f"not deeper (the list {B}, the window {depth})")
+    new_txt = open(L + ".surv").read(); new = [int(x) for x in new_txt.split()]
+    old_txt = open(os.path.join(W, "surv.txt")).read(); old = [int(x) for x in old_txt.split()]
+    if len(new) != want: refuse(f"the list holds {len(new)} offsets, the sieve's notes say {want}")
+    if not new or 0 in new or any(a >= b for a, b in zip(new, new[1:])): refuse("the list is empty, holds 0 or is not sorted")
+    so = set(old); sn = set(new)
+    if not sn <= so: refuse("the list holds offsets that the window's list does not hold")
+    if len(new) >= len(old) or 2 * len(new) < len(old): refuse(f"{len(new)} of {len(old)} offsets: not a deeper list of this window")
+    if new[0] > 0.99 * old[0] or new[-1] < 0.99 * old[-1]: refuse(f"the list ends at {new[0]} and {new[-1]}, the window's list at {old[0]} and {old[-1]}: another width")
+    for line in open(os.path.join(W, "ledger.csv")):
+        a = line.split(",")
+        if len(a) >= 2 and a[1] == "PRP" and a[0].lstrip("-").isdigit() and int(a[0]) in so and int(a[0]) not in sn:
+            refuse(f"the list has lost the offset {a[0]}, which tested PRP here: THE SIEVE OF THIS LIST MUST BE LOOKED AT")
+except (OSError, ValueError) as e: refuse(f"cannot read ({e})")
+keep = os.path.join(W, f"surv_before_{B}.txt")
+if not os.path.exists(keep): open(keep, "w").write(old_txt)
+tmp = os.path.join(W, "surv.new"); f = open(tmp, "w"); f.write(new_txt); f.flush(); os.fsync(f.fileno()); f.close(); os.replace(tmp, os.path.join(W, "surv.txt"))
+lines = [l for l in lines if l and not l.startswith("depth ")] + [f"depth {B}", f"deeper {os.path.basename(L)} taken {time.strftime('%d %b %H:%M', time.gmtime())} UTC: {len(new)} of {len(old)} survivors"]
+open(fr, "w").write("\n".join(lines) + "\n")
+print(f"taken: the deeper list {os.path.basename(L)} (sieved to {B}): {len(new)} of {len(old)} survivors stay")
+EOS
+cat > queue.sh <<'EOS'
+#!/bin/bash
+# queue.sh - keeps the cards busy from one window to the next (26 Dec 2026; next_window.sh knew one step only).
+# Once a minute, for the running window (the ~/giant_wN with the highest number that has a ledger):
+#  1. it notes the command of every card's worker;
+#  2. when the window is done (RESULT.txt) or given up (GIVEN_UP.txt), it opens the next window from the first list named
+#  in ~/queue.txt that is finished and not used yet, and puts every card on it with the program, batch and options the
+#  card ran last (no worker ever seen: the choice.txt of ~/giant_v14). The new window is ~/giant_w<next number>;
+#  3. when ONE end of the window is known, it writes the chance that the gap still passes the target to
+#  ~/queue_state.txt (chance_now.py) and gives the window up when that chance is below LINE on two looks in a row
+#  AND a fresh list is ready. Not with QGIVEUP=0, and not while ~/QUEUE_HOLD exists;
+#  4. when a deeper list of the window's own centre is finished in ~/giant_v06 (the same M, a greater B), it puts it into
+#  the window (take_over.py: every check must hold, the old list is kept); the workers read it at their next batch.
+#  The deepest list is tried first; a list that was refused is not tried again;
+#  5. a card whose worker is gone for three looks is started again on the window, at most three times a window. Not when
+#  the window has a STOP file or the card a STOP_<card> file. A FAILED_<card>.txt is kept under a name with the time.
+#  A card that stays off loses its claim, so that the other cards test its candidates.
+# By hand: touch ~/giant_wN/GIVEN_UP.txt gives window N up; touch ~/QUEUE_HOLD stops the giving up; touch ~/QUEUE_STOP
+# ends this script (the cards go on). A given-up window keeps its ledger; its tests in flight are stopped.
+SV=${QSV:-$HOME/giant_v06}; T=${QTARGET:-16045848}; CARDS=${QCARDS:-0 1 2 3 4 5 6 7}; NAP=${QNAP:-60}; LINE=${QLINE:-0.33}; GIVEUP=${QGIVEUP:-1}; Q=${QFILE:-$HOME/queue.txt}
+say() { echo "$(date -u '+%d %b %H:%M:%S') UTC  $*"; }
+now() { date -u '+%d %b %H:%M UTC'; }
+cur() { for d in "$HOME"/giant_w[0-9]*; do [ -s "$d/ledger.csv" ] && echo "${d##*giant_w} $d"; done | sort -n | tail -n 1 | cut -d' ' -f2; }
+ready() { grep -q "after B" "$SV/${1}_sieve.txt" 2>/dev/null && [ -s "$SV/$1.surv" ] && [ -s "$SV/$1.M.hex" ]; }
+used() { cat "$HOME"/giant_w[0-9]*/FROM.txt 2>/dev/null | grep -qx "list $1"; }
+fresh() { for L in $(grep -v "^#" "$Q" 2>/dev/null); do ready "$L" && ! used "$L" && { echo "$L"; return; }; done; }
+depth() { D0=$(sed -n 's/^depth //p' "$1/FROM.txt" 2>/dev/null | head -n 1); echo "${D0:-1000000000000}"; }
+deeper() { for f in "$SV"/*.info; do n=$(basename "${f%.info}"); ready "$n" || continue; cmp -s "$SV/$n.M.hex" "$1/M.hex" || continue
+        b=$(grep -o " B=[0-9]*" "$f" | head -n 1 | cut -d= -f2); [ -n "$b" ] && [ "$b" -gt "$2" ] && echo "$b $n"; done | sort -rn | cut -d' ' -f2; }
+opt() { echo "$1" | awk -v o="$2" '{for (i = 1; i < NF; i++) if ($i == o) {print $(i + 1); exit}}'; }
+alive() { pgrep -af "window.py work --dir $1 .*--device $2 " | grep " python3 window.py work " | head -n 1; }
+declare -A CMD GONE AGAIN; LOW=0; TOLD=""; IDLE=0; SEEN=""; ANN=""; TRIED=""; ANY=""
+any_cmd() {  # ANY = a command to copy for a card that has none of its own: another card's, else the choice of the newest kit
+    ANY=""; for D2 in $CARDS; do [ -n "${CMD[$D2]:-}" ] && { ANY=${CMD[$D2]}; return 0; }; done
+    for K in "$HOME/giant_v14" "$HOME/giant_v13"; do
+        if [ -s "$K/choice.txt" ] && [ -x "$K/giant_prp" ]; then ANY=$( . "$K/choice.txt"; echo "0 python3 window.py work --dir none --bin $K/giant_prp --device 0 --batch $BATCH --extra --check 5000 --ntt${CT:+ --cthreads $CT}${TAIL:+ --tail $TAIL}" ); say "no worker was seen: the choice of $K is taken"; return 0; fi
+    done; return 1; }
+start_card() {  # window, its number, card
+    C=${CMD[$3]:-$ANY}; [ -n "$(opt "$C" --bin)" ] || C=$ANY; BIN=$(opt "$C" --bin); BB=$(opt "$C" --batch); X=${C#*--extra }
+    [ -x "$BIN" ] && [ -n "$BB" ] || { say "card $3: no program to start"; return 1; }
+    ( cd "$(dirname "$BIN")" && PYTHONUNBUFFERED=1 exec setsid nohup python3 window.py work --dir "$1" --bin "$BIN" --device "$3" --batch "$BB" --extra "$X" >> "w${2}_c$3.log" 2>&1 < /dev/null ) &
+    say "card $3: on window $2 with $BIN, batch $BB, options: $X"; }
+say "the queue starts. Running window: $(cur). Lists in the queue: $(grep -v "^#" "$Q" 2>/dev/null | tr '\n' ' '). Give-up line: $LINE$([ "$GIVEUP" = 1 ] || echo " (giving up is switched off)")"
+while [ ! -e "$HOME/QUEUE_STOP" ]; do
+    W=$(cur); [ -n "$W" ] || { sleep "$NAP"; continue; }
+    N=${W##*giant_w}; OVER=""; [ -s "$W/RESULT.txt" ] && OVER="done"; [ -z "$OVER" ] && [ -e "$W/GIVEN_UP.txt" ] && OVER="given up"
+    for D in $CARDS; do L=$(alive "$W" "$D"); if [ -n "$L" ]; then CMD[$D]=$L; GONE[$D]=0; else GONE[$D]=$(( ${GONE[$D]:-0} + 1 )); fi; done
+    if [ -z "$OVER" ]; then
+        if [ ! -e "$W/STOP" ]; then for D in $CARDS; do  # a card without a worker
+            [ "${GONE[$D]}" -ge 3 ] && [ ! -e "$W/STOP_$D" ] || continue; K2="$W:$D"
+            [ "$D" = 0 ] && pgrep -f "quick_v[0-9]*\.sh" > /dev/null && continue  # a test run holds card 0
+            if [ "${AGAIN[$K2]:-0}" -ge 3 ]; then [ "${AGAIN[$K2]}" = 3 ] && { rm -f "$W/claim_$D.txt"; AGAIN[$K2]=4
+                    say "card $D has no worker on $W and was started again three times already: IT STAYS OFF. Its claim is dropped, the other cards take its candidates. Look at the FAILED files in $W and at log_$D.txt"; }; continue; fi
+            AGAIN[$K2]=$(( ${AGAIN[$K2]:-0} + 1 )); GONE[$D]=0; [ -e "$W/FAILED_$D.txt" ] && mv "$W/FAILED_$D.txt" "$W/FAILED_${D}_$(date -u '+%d%H%M%S').txt"
+            say "card $D has no worker on $W for three looks: it is started again (time ${AGAIN[$K2]} of 3)"; any_cmd && start_card "$W" "$N" "$D"
+        done; fi
+        DEPTH=$(depth "$W")
+        for DL in $(deeper "$W" "$DEPTH"); do case " $TRIED " in *" $W:$DL "*) continue;; esac  # a deeper list of this window
+            R=$(timeout 600 python3 "$HOME/take_over.py" "$W" "$SV/$DL" 2>&1 | tail -n 1); say "$W: the deeper list $DL: $R"
+            case "$R" in taken*) DEPTH=$(depth "$W"); break;; *) TRIED="$TRIED $W:$DL";; esac; done
+        ST=$(timeout 120 python3 "$HOME/chance_now.py" "$W" "$DEPTH" 2>/dev/null); set -- $ST; F=$(fresh)
+        case "$1" in
+            one) PC=$(awk -v c="$5" 'BEGIN {printf "%.1f", 100 * c}')
+                echo "$(now)  $W: the $2 end is known (M$3). The other side needs $4 more composite: chance of the target $PC% (give-up line $(awk -v l="$LINE" 'BEGIN {printf "%.0f", 100 * l}')%). Fresh list ready: ${F:-none}" > "$HOME/queue_state.txt"
+                [ "$SEEN" = "$W $2 $3" ] || { say "$W: the $2 end is known (M$3). The other side needs $4 more composite: chance of the target $PC%"; SEEN="$W $2 $3"; }
+                if awk -v c="$5" -v l="$LINE" 'BEGIN {exit !(c < l)}'; then LOW=$((LOW + 1)); else LOW=0; fi
+                if [ "$LOW" -ge 2 ]; then
+                    if [ "$GIVEUP" != 1 ] || [ -e "$HOME/QUEUE_HOLD" ]; then [ "$TOLD" = "hold $W" ] || { say "$W: chance $PC% is below the line, but giving up is switched off: the window goes on"; TOLD="hold $W"; }
+                    elif [ -z "$F" ]; then [ "$TOLD" = "nolist $W" ] || { say "$W: chance $PC% is below the line, but no fresh list is ready: the window goes on"; TOLD="nolist $W"; }
+                    else echo "given up $(now) by queue.sh: the $2 end is at M$3, the other side needs $4 more composite, chance of the target $PC%, below the line $LINE; next list $F" > "$W/GIVEN_UP.txt"
+                        say "$W IS GIVEN UP: the $2 end is at M$3, chance of the target $PC% (line $LINE)"; OVER="given up"; fi
+                fi;;
+            both) LOW=0; echo "$(now)  $W: a probable prime on each side, the window ends by itself. Fresh list ready: ${F:-none}" > "$HOME/queue_state.txt";;
+            none) LOW=0; echo "$(now)  $W: no end is known yet. Fresh list ready: ${F:-none}" > "$HOME/queue_state.txt";;
+            *) LOW=0;;
+        esac
+    fi
+    if [ -n "$OVER" ]; then
+        if [ "$OVER" = "done" ] && [ "$ANN" != "$W" ]; then ANN=$W; say "$W is done:"; cat "$W/RESULT.txt"
+            grep -q "RECORD CANDIDATE" "$W/RESULT.txt" && say "RECORD CANDIDATE in $W. Its two ends are in $W/prp_*.txt; they need the referee before any claim. The next window is opened all the same."; fi
+        F=$(fresh)
+        if [ -z "$F" ]; then
+            if [ "$OVER" = "done" ]; then M="$W is done and NO finished list is in the queue ($Q): THE CARDS ARE IDLE. They start by themselves when a list is finished."
+            else M="$W is given up, but no finished list is in the queue: the cards stay on it until one is"; fi
+            [ $((IDLE % 10)) = 0 ] && say "$M"; echo "$(now)  $M" > "$HOME/queue_state.txt"; IDLE=$((IDLE + 1)); sleep "$NAP"; continue
+        fi
+        IDLE=0; LOW=0; TOLD=""
+        pkill -f "window.py work --dir $W "; sleep 2; pkill -f "giant_prp --base $W/M.hex "; sleep "${QGRACE:-8}"
+        any_cmd || { say "no worker was seen and no kit with a choice.txt: NOTHING STARTED, THE CARDS ARE IDLE"; sleep "$NAP"; continue; }
+        NN=$((N + 1)); NW=$HOME/giant_w$NN
+        python3 "$(dirname "$(opt "$ANY" --bin)")/window.py" init --dir "$NW" --surv "$SV/$F.surv" --base "$SV/$F.M.hex" --target "$T" || { say "the window $NW could not be made from the list $F: NOTHING STARTED, THE CARDS ARE IDLE"; sleep "$NAP"; continue; }
+        printf 'list %s\ndepth %s\nmade %s after %s (%s)\n' "$F" "$(grep -o " B=[0-9]*" "$SV/$F.info" 2>/dev/null | head -n 1 | cut -d= -f2)" "$(now)" "$W" "$OVER" > "$NW/FROM.txt"
+        say "the window $NW is made from the list $F"
+        for D in $CARDS; do
+            if [ "$D" = 0 ]; then for i in $(seq 240); do pgrep -f "quick_v[0-9]*\.sh" > /dev/null || break; [ "$i" = 1 ] && say "a test run holds card 0: card 0 waits for it"; sleep 10; done; fi
+            start_card "$NW" "$NN" "$D"; GONE[$D]=0
+        done
+        echo "$(now)  $NW has just been opened from the list $F" > "$HOME/queue_state.txt"
+    fi
+    sleep "$NAP"
+done
+say "QUEUE_STOP is there: the queue ends (the cards go on with their window)"
+EOS
+cat > status_now.sh <<'EOS'
+#!/bin/bash
+# status_now.sh - the status of the window that runs now, whatever its number, and what the queue says
+W=$(for d in ~/giant_w[0-9]*; do [ -s "$d/ledger.csv" ] && echo "${d##*giant_w} $d"; done | sort -n | tail -n 1 | cut -d' ' -f2)
+LN=$(sed -n 's/^list //p' "$W/FROM.txt" 2>/dev/null | head -n 1); DP=$(sed -n 's/^depth //p' "$W/FROM.txt" 2>/dev/null | head -n 1)
+echo "=== the running window: $W${LN:+, from the list $LN}, sieved to ${DP:-1000000000000}"
+sed "s|giant_w2|$(basename "$W")|g" ~/status.sh | bash
+echo "=== the queue is $(pgrep -f "/queue\.sh" > /dev/null && echo running || echo "NOT RUNNING") (lists: $(grep -v "^#" ~/queue.txt 2>/dev/null | tr '\n' ' '))"
+cat ~/queue_state.txt 2>/dev/null; tail -n 3 ~/queue.log 2>/dev/null | cut -c1-220
+for L in $(grep -v "^#" ~/queue.txt 2>/dev/null); do U=$(grep -lx "list $L" ~/giant_w[0-9]*/FROM.txt 2>/dev/null | head -n 1)
+    if [ -n "$U" ]; then echo "list $L: used by $(basename "$(dirname "$U")")"; elif grep -q "after B" ~/giant_v06/${L}_sieve.txt 2>/dev/null; then echo "list $L: finished, waits for its turn"
+    elif pgrep -f "sieve_giant .*--out $L\$" > /dev/null; then echo "list $L: being sieved for $(ps -o etime= -p "$(pgrep -f "sieve_giant .*--out $L\$" | head -n 1)" | tr -d ' ')"; else echo "list $L: not started"; fi; done
+EOS
+sha256sum -c --quiet - <<'EOS' || { echo "the pasted text did not arrive whole: nothing was changed. Tell Claude."; exit; }
+6bb87e686f60a93277890023ccab5ea403d06a3ed4adc51a8f99ba147d741234  sieve_new_cover.sh
+458f82fbaa37107b5cf8f0b28544b678b79b7c7850a5dfe66eee9f4a51cfe1fc  chance_now.py
+350e6c1d773f5085ea06f06dbe805cfc935b4d58a0addbb3bf933f48f159097a  take_over.py
+11e85f3dfcdc55cd905ac7bb37b52f3f48c34cee99a48a1ba9f05ae0a1b3fbb2  queue.sh
+6aa50876bb7aef37748839f9a0d6bffb251518d40bc1c9ab55b04d9bbdbcddfe  status_now.sh
+EOS
+echo "=== 1. the sieves of the new cover"; bash ~/q_new/sieve_new_cover.sh
+echo "=== 2. the queue"
+if pgrep -f "/queue\.sh" > /dev/null; then echo "a queue runs already: it is stopped and started again with this text (the cards go on meanwhile)"; touch ~/QUEUE_STOP; for i in $(seq ${QWAIT:-150}); do pgrep -f "/queue\.sh" > /dev/null || break; sleep 1; done; pkill -f "/queue\.sh"; sleep 1; fi
+cp chance_now.py take_over.py queue.sh status_now.sh ~/ && chmod +x ~/status_now.sh; rm -f ~/QUEUE_STOP
+[ -s ~/queue.txt ] || { L=""; for K in n16 n20 n25; do [ -s ~/giant_v06/${K}_chk.surv ] && L="$L ${K}_t0 ${K}_t1"; done; printf '%s\n' ${L:-n16_t0 n16_t1} > ~/queue.txt; }
+setsid nohup bash ~/queue.sh >> ~/queue.log 2>&1 < /dev/null &
+sleep ${LOOK:-70}
+echo "=== 3. the look"; ~/status_now.sh 2>&1 | cut -c1-250; echo "--- the referee:"; tail -n 4 ~/referee.log 2>/dev/null | cut -c1-200
+echo "--- from now on: ~/status_now.sh   To keep the giving up for yourself: touch ~/QUEUE_HOLD" )

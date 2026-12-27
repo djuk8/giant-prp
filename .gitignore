@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+giant_prp
+giant_prp_cpu
+sieve_giant
+greedy
+greedy_w
+*.o
+*.log
+*.tgz

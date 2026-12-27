@@ -1,0 +1,9 @@
+( T=${NEWT:-17689278}; case "$T" in ''|*[!0-9]*) echo "the new target must be a whole number: nothing changed"; exit;; esac
+W=$(for d in ~/giant_w[0-9]*; do [ -s "$d/ledger.csv" ] && echo "${d##*giant_w} $d"; done | sort -n | tail -n 1 | cut -d' ' -f2)
+[ -s "$W/target.txt" ] && [ -s ~/queue.sh ] || { echo "no running window with a target, or no queue on this box: nothing changed"; exit; }
+[ -e "$W/RESULT.txt" ] && { echo "$(basename $W) is done already: nothing changed"; exit; }
+OLD=$(cat "$W/target.txt"); [ "$T" -gt "$OLD" ] || { echo "the target of $(basename $W) is $OLD already, the new one ($T) is not above it: nothing changed"; exit; }
+echo "$T" > "$W/target.new" && mv "$W/target.new" "$W/target.txt" && echo "$(basename $W): the target was $OLD, it is $(cat $W/target.txt) now"
+if pgrep -f "/queue\.sh" > /dev/null; then echo "the queue is stopped and started again with the new target (the cards go on meanwhile)"; touch ~/QUEUE_STOP; for i in $(seq ${QWAIT:-150}); do pgrep -f "/queue\.sh" > /dev/null || break; sleep 1; done; pkill -f "/queue\.sh"; sleep 1; fi
+rm -f ~/QUEUE_STOP; QTARGET=$T setsid nohup bash ~/queue.sh >> ~/queue.log 2>&1 < /dev/null &
+sleep ${LOOK:-70}; ~/status_now.sh 2>&1 | sed -n '1,4p' | cut -c1-260; echo "--- queues running: $(pgrep -fc "/queue\.sh"); workers on $(basename $W): $(pgrep -fc "window.py work --dir $W ")" )
