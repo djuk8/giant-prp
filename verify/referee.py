@@ -25,5 +25,5 @@ if __name__ == "__main__":
     with Pool(len(bases)) as pool: res = pool.map(strong, bases)
     for b, ok, fer, r64, dt in res: lines.append(f"base {b}: strong test {'passed' if ok else 'FAILED'}, Fermat value {'1' if fer else 'not 1 (low 64 bits ' + r64 + ')'}, {dt:.0f} s")
     allok = all(ok and fer for _, ok, fer, _, _ in res); names = ", ".join(map(str, bases))
-    lines.append(f"REFEREE offset {a.j:+d} ({N.num_digits(10)} digits): " + (f"PROBABLE PRIME to the base{'s' if len(bases) > 1 else ''} {names} (strong test, GMP)" if allok else "NOT PRIME by GMP: the ledger line of this offset is wrong, stop and look"))
+    lines.append(f"REFEREE offset {a.j:+d} ({len(N.digits())} digits): " + (f"PROBABLE PRIME to the base{'s' if len(bases) > 1 else ''} {names} (strong test, GMP)" if allok else "NOT PRIME by GMP: the ledger line of this offset is wrong, stop and look"))
     open(out, "w").write("\n".join(lines) + "\n"); print("\n".join(lines), flush=True)

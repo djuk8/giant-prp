@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# audit_gap.py - the audit of a finished window, v0.1. It reads only, and it shares no code with the driver (window.py).
+# audit_gap.py - the audit of a finished window, v0.3. It reads only, and it shares no code with the driver (window.py).
 # The claim it checks: M+a and M+b are probable primes and no number between them is prime, because every number
 # between them has (1) a prime factor up to P, or (2) a line "j q" in the factor file of the second sieve, checked here
 # by plain division, or (3) is a survivor of the window's list with a test line that says composite.
@@ -12,13 +12,14 @@ ap = argparse.ArgumentParser(); ap.add_argument("--dir", required=True); ap.add_
 ap.add_argument("--procs", type=int, default=16); ap.add_argument("--out"); ap.add_argument("--P", type=int, default=0); a = ap.parse_args()
 W = a.dir.rstrip("/"); H = os.path.expanduser("~"); out = []; fail = []; todo = []
 def say(s=""): out.append(s); print(s, flush=True)
-def rd(name): return open(os.path.join(W, name)).read()
+def rd(name):  # in a packed result the list is called survivors.txt
+    p = os.path.join(W, name); return open(p if os.path.exists(p) or name != "surv.txt" else os.path.join(W, "survivors.txt")).read()
 def sha(p): return hashlib.sha256(open(p, "rb").read()).hexdigest()
 def stamp(t): return time.strftime("%d %b %Y %H:%M UTC", time.gmtime(t))
 def done(code):  # the report file is written whatever the ending
     if a.out: open(a.out, "w").write("\n".join(out) + "\n")
     sys.exit(code)
-say(f"AUDIT of {W}, made {stamp(time.time())} by audit_gap.py v0.1")
+say(f"AUDIT of {W}, made {stamp(time.time())} by audit_gap.py v0.3")
 if not os.path.exists(os.path.join(W, "ledger.csv")): say("no ledger in this folder"); say("AUDIT: FAIL: no ledger"); done(2)
 hexs = rd("M.hex").strip(); M = gmpy2.mpz(hexs, 16); tag = hashlib.sha256(hexs.encode()).hexdigest()[:16]
 surv = [int(x) for x in rd("surv.txt").split()]; S = set(surv)
@@ -47,21 +48,23 @@ if bad2: fail.append(f"{len(bad2)} offset(s) have test lines that disagree: {bad
 prp = sorted(j for j, v in rows.items() if any(x[0] == "PRP" for x in v)); R = [j for j in prp if j > 0]; L = [j for j in prp if j < 0]
 if not R or not L:
     say(f"probable primes in the ledger: {prp}. An end is missing on the {'right' if not R else 'left'}: the window is not done, nothing to audit yet."); say("AUDIT: NOT DONE"); done(3)
-b = min(R); c = max(L); gap = b - c; e2 = M.bit_length() - 64; lnp = math.log(int((M + c) >> e2)) + e2 * math.log(2); digits = (M + c).num_digits(10), (M + b).num_digits(10)
+b = min(R); c = max(L); gap = b - c; e2 = M.bit_length() - 64; lnp = math.log(int((M + c) >> e2)) + e2 * math.log(2); digits = (M + c).digits().__len__(), (M + b).digits().__len__()
 say(f"the ends by the ledger: M{c:+d} and M{b:+d}; gap {gap}; the ends have {digits[0]} and {digits[1]} digits; ln of the lower end {lnp:.3f}; merit {gap / lnp:.6f}")
 if len(prp) > 2: say(f"  other probable primes in the ledger, beyond the ends: {[j for j in prp if j not in (b, c)]}")
-if os.path.exists(os.path.join(W, "RESULT.txt")):
-    m = re.search(r"gap (\d+) from M([+-]\d+) to M([+-]\d+)", rd("RESULT.txt"))
+RES = next((n for n in ("RESULT.txt", os.path.join("reports", "RESULT.txt")) if os.path.exists(os.path.join(W, n))), None)  # reports/ in a packed result
+if RES:
+    m = re.search(r"gap (\d+) from M([+-]\d+) to M([+-]\d+)", rd(RES))
     if m and (int(m.group(1)), int(m.group(2)), int(m.group(3))) == (gap, c, b): say("  RESULT.txt of the driver names the same ends and the same gap")
     else: fail.append("RESULT.txt names other ends or another gap than the ledger gives")
 else: todo.append("the driver has written no RESULT.txt for this window")
 for j in (c, b):
     if j not in S: fail.append(f"the end M{j:+d} is not in the window's list")
     p = os.path.join(W, f"prp_{j}.txt")
+    if not os.path.exists(p) and os.path.exists(os.path.join(W, "end_left.txt" if j < 0 else "end_right.txt")): p = os.path.join(W, "end_left.txt" if j < 0 else "end_right.txt")  # a packed result
     if not os.path.exists(p): todo.append(f"no file prp_{j}.txt for the end M{j:+d}"); continue
     if gmpy2.mpz(open(p).read().strip()) != M + j: fail.append(f"prp_{j}.txt does not hold M{j:+d}")
     bases = set(); bad = False
-    for f in sorted(glob.glob(os.path.join(W, f"referee_{j}.txt")) + glob.glob(os.path.join(W, f"referee_{j}_b*.txt"))):
+    for f in sorted([g for d in (W, os.path.join(W, "references")) for g in glob.glob(os.path.join(d, f"referee_{j}.txt")) + glob.glob(os.path.join(d, f"referee_{j}_b*.txt"))]):
         txt = open(f).read(); bases |= {int(x) for x in re.findall(r"base (\d+): strong test passed, Fermat value 1,", txt)}
         bad = bad or "FAILED" in txt or "NOT PRIME" in txt or "WARNING" in txt
     say(f"  end M{j:+d}: the file prp_{j}.txt holds this number; GMP strong test passed to the bases {sorted(bases) if bases else 'none yet'}")
@@ -76,7 +79,7 @@ if notc: fail.append(f"{len(notc)} survivor(s) between the ends have a line that
 beyond = sum(len(v) for j, v in rows.items() if j < c or j > b); gone = sorted(j for j in rows if c < j < b and j not in S)
 say(f"  test lines beyond the ends (batches that were in flight): {beyond}; lines between the ends for offsets no longer in the list (tested before a deeper list took them out): {len(gone)}")
 # 4. references made with GMP in the window
-ref = sorted(glob.glob(os.path.join(W, "ref_*.txt"))); req = 0; rbad = []
+ref = sorted(glob.glob(os.path.join(W, "ref_*.txt")) + glob.glob(os.path.join(W, "references", "ref_*.txt"))); req = 0; rbad = []
 for f in ref:
     j = int(os.path.basename(f)[4:-4]); x = open(f).read().split()
     if j in rows and len(x) >= 2 and (x[1], x[0]) in rows[j]: req += 1
@@ -101,10 +104,10 @@ if not fac or not P or not rs:
     say("the factor file of the second sieve: not usable (run the second sieve on this window's list first, or name the file with --fac and the cover bound with --P)")
 else:
     d = os.path.dirname(fac); deep = max((int(l.split()[1]) for l in open(fac) if l.strip()), default=0)
-    reps = [f"{os.path.basename(f)[7:-4]} {'EXACT' if 'RESIEVE: EXACT' in open(f).read() else 'NOT EXACT'}" for f in sorted(glob.glob(os.path.join(d, "report_*.txt")))]
+    reps = [f"{os.path.basename(f)[7:-4]} {'EXACT' if 'RESIEVE: EXACT' in open(f).read() else 'NOT EXACT'}" for f in sorted(glob.glob(os.path.join(d, "report_*.txt")))] + [f"{os.path.basename(f)[13:-4]} {'EXACT' if 'RESIEVE: EXACT' in open(f).read() else 'NOT EXACT'}" for f in sorted(glob.glob(os.path.join(d, "reports", "second_sieve_*.txt")))]
     say(f"the factor file: {fac} ({'width ' + str(X) + ', ' if X else ''}cover to {P}); largest factor in it {deep}; lists the second sieve has reported on in that folder: {', '.join(reps) if reps else 'none'}")
     if not any(x.endswith(" EXACT") for x in reps): todo.append("no report of the second sieve beside the factor file says EXACT")
-    r = subprocess.run([sys.executable, rs, "verify", "--base", os.path.join(W, "M.hex"), "--fac", fac, "--P", str(P), "--surv", os.path.join(W, "surv.txt"), "--from", str(c + 1), "--to", str(b - 1), "--procs", str(a.procs)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, rs, "verify", "--base", os.path.join(W, "M.hex"), "--fac", fac, "--P", str(P), "--surv", os.path.join(W, "surv.txt" if os.path.exists(os.path.join(W, "surv.txt")) else "survivors.txt"), "--from", str(c + 1), "--to", str(b - 1), "--procs", str(a.procs)], capture_output=True, text=True)
     for l in r.stdout.strip().split("\n"): say("  " + l)
     m = re.search(r": (\d+); with a prime factor up to \d+: (\d+); with a checked line in the factor file: (\d+); in the list: (\d+)(?: \(and (\d+) listed ones that have a factor\))?; none of the three: (\d+)", r.stdout)
     if "VERIFY: PASS" not in r.stdout or not m: fail.append("the check of every number between the ends did not pass" + (f" ({r.stderr.strip()[-200:]})" if r.stderr.strip() else ""))
@@ -116,7 +119,7 @@ else:
 lst = [l.split(" ", 1)[1].strip() for l in rd("FROM.txt").split("\n") if l.startswith("list ")] if os.path.exists(os.path.join(W, "FROM.txt")) else []
 dep = [l.split()[1] for l in rd("FROM.txt").split("\n") if l.startswith("depth ")] if os.path.exists(os.path.join(W, "FROM.txt")) else []
 say(f"the window's list: {len(surv)} offsets" + (f", from the list {lst[0]}" if lst else "") + (f", sieved to {dep[-1]}" if dep else ""))
-say("checksums (sha256): " + "; ".join(f"{n} {sha(os.path.join(W, n))[:16]}" for n in ("M.hex", "surv.txt", "ledger.csv")) + (f"; factors.txt {sha(fac)[:16]}" if fac and os.path.exists(fac) else ""))
+say("checksums (sha256): " + "; ".join(f"{n} {sha(os.path.join(W, n))[:16]}" for n in ("M.hex", "surv.txt" if os.path.exists(os.path.join(W, "surv.txt")) else "survivors.txt", "ledger.csv")) + (f"; factors.txt {sha(fac)[:16]}" if fac and os.path.exists(fac) else ""))
 for s in todo: say("OPEN: " + s)
 say("AUDIT: PASS" if not fail else "AUDIT: FAIL: " + "; ".join(fail))
 done(0 if not fail else 2)
