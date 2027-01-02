@@ -1,6 +1,15 @@
 # giant-prp
-On 27 December 2026 this code found a prime gap of 17,689,278 between two probable primes of 629,168 digits, the
-longest prime gap known by length. Paper and data: https://doi.org/10.5281/zenodo.25719157
+Between 27 December 2026 and 1 January 2027 this code found three prime gaps between probable primes of 629,168
+digits. Each was the longest prime gap known by length on the day it was found.
+
+| Gap | Found | From | To | Merit |
+| --- | --- | --- | --- | --- |
+| 20,507,508 | 1 January 2027 | M - 10,632,066 | M + 9,875,442 | 14.16 |
+| 19,951,584 | 30 December 2026 | M - 9,581,646 | M + 10,369,938 | 13.77 |
+| 17,689,278 | 27 December 2026 | M - 9,305,206 | M + 8,384,072 | 12.21 |
+
+Each gap has its own centre M. The longest gap listed before this search was 16,045,848 (A. Höglund, 2024). Paper and
+data for all three gaps: https://doi.org/10.5281/zenodo.25719157
 
 
 giant-prp is a set of programs for hunting very long gaps between primes at numbers of about two million bits
